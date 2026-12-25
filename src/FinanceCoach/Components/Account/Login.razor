@@ -1,0 +1,66 @@
+@page "/login"
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@attribute [EnableRateLimiting("sign-in")]
+@using System.ComponentModel.DataAnnotations
+@using Microsoft.AspNetCore.Identity
+@using Microsoft.AspNetCore.RateLimiting
+@inject SignInManager<IdentityUser> SignIn
+@inject Accounts Accounts
+@inject NavigationManager Navigation
+
+<PageTitle>Sign in · Finance coach</PageTitle>
+
+<section class="narrow">
+    <h1>Sign in</h1>
+    <EditForm Model="Input" FormName="login" OnValidSubmit="Submit" class="form">
+        <DataAnnotationsValidator />
+        @if (_error is not null)
+        {
+            <p class="notice" role="alert">@_error</p>
+        }
+        <label>Email <InputText @bind-Value="Input.Email" type="email" autocomplete="username" /></label>
+        <ValidationMessage For="() => Input.Email" />
+        <label>Password <InputText @bind-Value="Input.Password" type="password" autocomplete="current-password" /></label>
+        <ValidationMessage For="() => Input.Password" />
+        <label class="check"><InputCheckbox @bind-Value="Input.Remember" /> Keep me signed in on this device</label>
+        <button class="button primary" type="submit">Sign in</button>
+    </EditForm>
+    @if (_signUpOpen)
+    {
+        <p>New here? <a href="signup">Create an account</a></p>
+    }
+    <p class="muted small">Forgot your password? Ask the person who runs this site to reset it.</p>
+</section>
+
+@code {
+    [SupplyParameterFromForm] private LoginInput Input { get; set; } = default!;
+    [SupplyParameterFromQuery] private string? ReturnUrl { get; set; }
+    private string? _error;
+    private bool _signUpOpen;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Input ??= new();
+        _signUpOpen = await Accounts.IsSignUpOpenAsync();
+    }
+
+    private async Task Submit()
+    {
+        var result = await SignIn.PasswordSignInAsync(Input.Email.Trim(), Input.Password, Input.Remember, lockoutOnFailure: true);
+        if (result.Succeeded)
+            // Only paths on this site, so a crafted link can't send people elsewhere.
+            Navigation.NavigateTo(ReturnUrl is ['/', ..] and not ['/', '/' or '\\', ..] ? ReturnUrl : "/");
+        else
+            _error = result.IsLockedOut
+                ? "Too many wrong passwords. Try again in 10 minutes."
+                : "That email and password don't match an account.";
+    }
+
+    private sealed class LoginInput
+    {
+        [Required(ErrorMessage = "Enter your email.")] public string Email { get; set; } = "";
+        [Required(ErrorMessage = "Enter your password.")] public string Password { get; set; } = "";
+        public bool Remember { get; set; }
+    }
+}

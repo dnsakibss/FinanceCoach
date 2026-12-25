@@ -1,0 +1,137 @@
+@page "/import"
+@attribute [Authorize]
+@using System.Globalization
+@inject FinanceStore Store
+@inject IWebHostEnvironment Environment
+@inject ILogger<Import> Log
+
+<PageTitle>Statements · Finance coach</PageTitle>
+
+<h1>Statements</h1>
+
+<section>
+    <h2>Import a statement</h2>
+    <p>Download a statement from your bank as CSV. If the bank only gives Excel, open it and save it as CSV UTF-8. Lines you already imported for the same account are skipped.</p>
+    <div class="form">
+        <label>Account name <input @bind="_account" maxlength="100" /></label>
+        <label class="check"><input type="checkbox" @bind="_positiveMeansSpending" /> Positive amounts are spending (some card statements)</label>
+        <label class="file">CSV file <InputFile OnChange="Upload" accept=".csv,.txt,.tsv" disabled="@_busy" /></label>
+    </div>
+    @if (_busy)
+    {
+        <p class="muted" role="status">Importing…</p>
+    }
+    @if (_error is not null)
+    {
+        <p class="notice" role="alert">@_error</p>
+    }
+    @if (_result is { } r)
+    {
+        <div class="result" role="status">
+            <p><strong>@(r.Added == 0 ? "Nothing new in this file." : $"Added {Count(r.Added, "transaction")}.")</strong>
+                @if (r.Duplicates > 0) { <text>Skipped @r.Duplicates you already had.</text> }
+                Dates were read @(r.DateOrder).
+                @if (r.Added > 0) { <a href="">See the dashboard</a> }
+            </p>
+            @if (r.Skipped.Count > 0)
+            {
+                <details>
+                    <summary>@Count(r.Skipped.Count, "row") not imported</summary>
+                    <ul>
+                        @foreach (var s in r.Skipped.Take(50))
+                        {
+                            <li>Row @s.Row: @s.Reason</li>
+                        }
+                    </ul>
+                </details>
+            }
+        </div>
+    }
+    @if (_imports is { Count: 0 })
+    {
+        <p>No statement to hand? <button class="link" @onclick="LoadSample" disabled="@_busy">Load four months of made-up data</button>. You can remove it afterwards.</p>
+    }
+</section>
+
+@if (_imports is { Count: > 0 })
+{
+    <section>
+        <h2>Imported files</h2>
+        <table class="list">
+            <thead><tr><th>File</th><th>Account</th><th>Covers</th><th class="num">Transactions</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var i in _imports)
+                {
+                    <tr @key="i.Id">
+                        <td>@i.FileName</td>
+                        <td>@i.Account</td>
+                        <td>@Day(i.From) to @Day(i.To)</td>
+                        <td class="num">@i.Count</td>
+                        <td class="num">
+                            @if (_removing == i.Id)
+                            {
+                                <button class="button danger" @onclick="() => Remove(i.Id)">Remove @Count(i.Count, "transaction")</button>
+                                <button class="button" @onclick="() => _removing = null">Keep</button>
+                            }
+                            else
+                            {
+                                <button class="button" @onclick="() => _removing = i.Id">Remove</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </section>
+}
+
+@code {
+    private const int MaxBytes = 5 * 1024 * 1024;
+    private string _account = "Main account";
+    private bool _positiveMeansSpending, _busy;
+    private string? _error;
+    private ImportResult? _result;
+    private List<ImportSummary>? _imports;
+    private int? _removing;
+
+    protected override async Task OnInitializedAsync() => _imports = await Store.GetImportsAsync();
+
+    private Task Upload(InputFileChangeEventArgs e) => Run(async () =>
+    {
+        if (e.File.Size > MaxBytes) throw new StatementFormatException("This file is over 5 MB. Export a shorter period and try again.");
+        using var memory = new MemoryStream();
+        await e.File.OpenReadStream(MaxBytes).CopyToAsync(memory);
+        return await Store.ImportAsync(e.File.Name, _account, StatementParser.Decode(memory.ToArray()), _positiveMeansSpending);
+    });
+
+    private Task LoadSample() => Run(async () =>
+    {
+        var csv = await File.ReadAllTextAsync(Path.Combine(Environment.ContentRootPath, "SampleData", "sample-statement.csv"));
+        return await Store.ImportAsync("sample-statement.csv", "Sample account", csv);
+    });
+
+    private async Task Run(Func<Task<ImportResult>> import)
+    {
+        (_busy, _error, _result) = (true, null, null);
+        StateHasChanged();
+        try { _result = await import(); }
+        catch (StatementFormatException e) { _error = e.Message; }
+        catch (Exception e)
+        {
+            Log.LogError(e, "Import failed");
+            _error = "The import failed and nothing was saved. The app's log has the details.";
+        }
+        _imports = await Store.GetImportsAsync();
+        _busy = false;
+    }
+
+    private async Task Remove(int id)
+    {
+        await Store.DeleteImportAsync(id);
+        (_removing, _result) = (null, null);
+        _imports = await Store.GetImportsAsync();
+    }
+
+    private static string Count(int n, string noun) => n == 1 ? $"1 {noun}" : $"{n} {noun}s";
+    private static string Day(DateOnly? d) => d?.ToString("d MMM yyyy", CultureInfo.InvariantCulture) ?? "–";
+}

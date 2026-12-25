@@ -1,0 +1,19 @@
+@inherits LayoutComponentBase
+
+<header class="top">
+    <a class="brand" href="">Finance coach</a>
+    <AuthorizeView>
+        <nav>
+            <NavLink href="" Match="NavLinkMatch.All">Dashboard</NavLink>
+            <NavLink href="import">Statements</NavLink>
+            <NavLink href="account">Account</NavLink>
+        </nav>
+    </AuthorizeView>
+</header>
+
+<main>@Body</main>
+
+<div id="blazor-error-ui" data-nosnippet>
+    Something went wrong. <a href="." class="reload">Reload the page</a>
+    <span class="dismiss">✕</span>
+</div>

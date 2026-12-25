@@ -1,0 +1,67 @@
+@page "/signup"
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@attribute [EnableRateLimiting("sign-in")]
+@using System.ComponentModel.DataAnnotations
+@using Microsoft.AspNetCore.Identity
+@using Microsoft.AspNetCore.RateLimiting
+@inject SignInManager<IdentityUser> SignIn
+@inject Accounts Accounts
+@inject NavigationManager Navigation
+
+<PageTitle>Create an account · Finance coach</PageTitle>
+
+<section class="narrow">
+    <h1>Create an account</h1>
+    @if (!_open)
+    {
+        <p>Sign-up is closed. <a href="login">Sign in</a></p>
+    }
+    else
+    {
+        <EditForm Model="Input" FormName="signup" OnValidSubmit="Submit" class="form">
+            <DataAnnotationsValidator />
+            @if (_error is not null)
+            {
+                <p class="notice" role="alert">@_error</p>
+            }
+            <label>Email <InputText @bind-Value="Input.Email" type="email" autocomplete="username" /></label>
+            <ValidationMessage For="() => Input.Email" />
+            <label>Password, at least 10 characters <InputText @bind-Value="Input.Password" type="password" autocomplete="new-password" /></label>
+            <ValidationMessage For="() => Input.Password" />
+            @if (Accounts.NeedsInviteCode)
+            {
+                <label>Invite code <InputText @bind-Value="Input.InviteCode" autocomplete="off" /></label>
+            }
+            <button class="button primary" type="submit">Create account</button>
+        </EditForm>
+        <p>Already have one? <a href="login">Sign in</a></p>
+    }
+</section>
+
+@code {
+    [SupplyParameterFromForm] private SignUpInput Input { get; set; } = default!;
+    private string? _error;
+    private bool _open;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Input ??= new();
+        _open = await Accounts.IsSignUpOpenAsync();
+    }
+
+    private async Task Submit()
+    {
+        (var user, _error) = await Accounts.SignUpAsync(Input.Email.Trim(), Input.Password, Input.InviteCode);
+        if (user is null) return;
+        await SignIn.SignInAsync(user, isPersistent: false);
+        Navigation.NavigateTo("/");
+    }
+
+    private sealed class SignUpInput
+    {
+        [Required(ErrorMessage = "Enter your email."), EmailAddress(ErrorMessage = "Enter a full email address.")] public string Email { get; set; } = "";
+        [Required(ErrorMessage = "Choose a password."), MinLength(10, ErrorMessage = "Use at least 10 characters.")] public string Password { get; set; } = "";
+        public string? InviteCode { get; set; }
+    }
+}

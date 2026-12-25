@@ -1,0 +1,114 @@
+@page "/account"
+@attribute [Authorize]
+@attribute [ExcludeFromInteractiveRouting]
+@attribute [EnableRateLimiting("sign-in")]
+@using System.ComponentModel.DataAnnotations
+@using Microsoft.AspNetCore.Identity
+@using Microsoft.AspNetCore.RateLimiting
+@inject SignInManager<IdentityUser> SignIn
+@inject UserManager<IdentityUser> Users
+@inject Accounts Accounts
+@inject NavigationManager Navigation
+
+<PageTitle>Account · Finance coach</PageTitle>
+
+<h1>Account</h1>
+
+<section>
+    <p>Signed in as @_user?.Email</p>
+    <form method="post" @formname="signout" @onsubmit="SignOutNow">
+        <AntiforgeryToken />
+        <button class="button" type="submit">Sign out</button>
+    </form>
+</section>
+
+<section>
+    <h2>Change your password</h2>
+    <EditForm Model="Change" FormName="password" OnValidSubmit="ChangePassword" class="form">
+        <DataAnnotationsValidator />
+        @if (_message is not null)
+        {
+            <p role="status">@_message</p>
+        }
+        @if (_changeError is not null)
+        {
+            <p class="notice" role="alert">@_changeError</p>
+        }
+        <label>Current password <InputText @bind-Value="Change.Current" type="password" autocomplete="current-password" /></label>
+        <ValidationMessage For="() => Change.Current" />
+        <label>New password, at least 10 characters <InputText @bind-Value="Change.New" type="password" autocomplete="new-password" /></label>
+        <ValidationMessage For="() => Change.New" />
+        <button class="button" type="submit">Change password</button>
+    </EditForm>
+</section>
+
+<section>
+    <h2>Delete your account</h2>
+    <p>This removes your account, transactions and imported files from the app for good. Daily backups keep a copy until they expire.</p>
+    <EditForm Model="Delete" FormName="delete" OnValidSubmit="DeleteAccount" class="form">
+        <DataAnnotationsValidator />
+        @if (_deleteError is not null)
+        {
+            <p class="notice" role="alert">@_deleteError</p>
+        }
+        <label>Password <InputText @bind-Value="Delete.Password" type="password" autocomplete="current-password" /></label>
+        <ValidationMessage For="() => Delete.Password" />
+        <button class="button danger" type="submit">Delete my account</button>
+    </EditForm>
+</section>
+
+@code {
+    [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
+    [SupplyParameterFromForm(FormName = "password")] private ChangeInput Change { get; set; } = default!;
+    [SupplyParameterFromForm(FormName = "delete")] private DeleteInput Delete { get; set; } = default!;
+    private IdentityUser? _user;
+    private string? _message, _changeError, _deleteError;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Change ??= new();
+        Delete ??= new();
+        _user = await Users.GetUserAsync(HttpContext.User);
+        if (_user is null) await SignOutNow(); // the account was deleted on another device
+    }
+
+    private async Task SignOutNow()
+    {
+        await SignIn.SignOutAsync();
+        Navigation.NavigateTo("/login");
+    }
+
+    private async Task ChangePassword()
+    {
+        var result = await Users.ChangePasswordAsync(_user!, Change.Current, Change.New);
+        if (!result.Succeeded)
+        {
+            _changeError = string.Join(" ", result.Errors.Select(e => e.Description));
+            return;
+        }
+        await SignIn.RefreshSignInAsync(_user!);
+        _message = "Password changed. Other devices are signed out within 5 minutes.";
+    }
+
+    private async Task DeleteAccount()
+    {
+        if (!await Users.CheckPasswordAsync(_user!, Delete.Password))
+        {
+            _deleteError = "That password isn't right.";
+            return;
+        }
+        await Accounts.DeleteAsync(_user!);
+        await SignOutNow();
+    }
+
+    private sealed class ChangeInput
+    {
+        [Required(ErrorMessage = "Enter your current password.")] public string Current { get; set; } = "";
+        [Required(ErrorMessage = "Choose a new password.")] public string New { get; set; } = "";
+    }
+
+    private sealed class DeleteInput
+    {
+        [Required(ErrorMessage = "Enter your password to confirm.")] public string Password { get; set; } = "";
+    }
+}

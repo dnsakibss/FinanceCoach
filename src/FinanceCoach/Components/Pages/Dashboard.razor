@@ -1,0 +1,306 @@
+@page "/"
+@attribute [Authorize]
+@using System.Globalization
+@implements IDisposable
+@inject FinanceStore Store
+@inject CoachService Coach
+@inject CoachLimiter Limiter
+@inject ICurrentUser User
+@inject Money Money
+
+<PageTitle>Finance coach</PageTitle>
+
+@if (_all is null)
+{
+    <p class="muted">Loading…</p>
+}
+else if (_report is null)
+{
+    <section class="empty">
+        <h1>See where your money went</h1>
+        <p>Import a CSV statement from your bank to sort your spending by category and compare it with earlier months.</p>
+        <a class="button primary" href="import">Import a statement</a>
+    </section>
+}
+else
+{
+    <div class="page-head">
+        <h1>@MonthName(_month)</h1>
+        <label class="month-pick">
+            <span class="sr">Month</span>
+            <select value="@_month.ToString("yyyy-MM-dd")" @onchange="e => ShowMonth(DateOnly.Parse((string)e.Value!, CultureInfo.InvariantCulture))">
+                @foreach (var m in _months)
+                {
+                    <option value="@m.ToString("yyyy-MM-dd")">@MonthName(m)</option>
+                }
+            </select>
+        </label>
+    </div>
+
+    <section class="figures" aria-label="Summary">
+        <div class="hero">
+            <span>Spent</span>
+            <strong>@Money.Format(_report.Spent)</strong>
+            <small>@Comparison()</small>
+        </div>
+        <div><span>Money in</span><strong>@Money.Format(_report.MoneyIn)</strong></div>
+        <div><span>@(_report.Left < 0 ? "Overspent" : "Left over")</span><strong>@Money.Format(Math.Abs(_report.Left))</strong></div>
+    </section>
+
+    <section class="coach" aria-live="polite">
+        <div class="section-head">
+            <h2>What happened this month</h2>
+            <button class="button primary" @onclick="AskCoach" disabled="@(_asking || _asksLeft == 0 || _report.Categories.Count == 0)">
+                @(_asking ? "Reading your month…" : _reply?.Text is null ? "Explain with AI" : "Explain again")
+            </button>
+        </div>
+        @if (_reply?.Text is { } text)
+        {
+            @foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (line.StartsWith("- "))
+                {
+                    <p class="tip">@line[2..]</p>
+                }
+                else
+                {
+                    <p>@line</p>
+                }
+            }
+            <p class="muted small">Written by AI from the totals below. Check it before you act on it.</p>
+        }
+        else
+        {
+            @foreach (var fact in Facts())
+            {
+                <p>@fact</p>
+            }
+        }
+        @if (_reply?.Error is { } error)
+        {
+            <p class="notice" role="alert">@error</p>
+        }
+        <p class="muted small">@(_asksLeft == 1 ? "1 AI explanation" : $"{_asksLeft} AI explanations") left today.</p>
+        <details>
+            <summary>What the AI sees</summary>
+            <p class="small">Only these totals go to Anthropic, and only when you press the button. Your descriptions, account name and statement file are not sent.</p>
+            <pre>@Coach.BuildSummary(_report)</pre>
+        </details>
+    </section>
+
+    <div class="columns">
+        <section>
+            <h2>Spending by category</h2>
+            @if (_report.Categories.Count == 0)
+            {
+                <p class="muted">No spending this month.</p>
+            }
+            else
+            {
+                <table class="bars">
+                    <thead><tr><th>Category</th><th>Spent</th><th class="num">Amount</th><th class="num">@(_report.PreviousSpent is null ? "" : "Change")</th></tr></thead>
+                    <tbody>
+                        @foreach (var c in _report.Categories)
+                        {
+                            <tr class="@(_filter == c.Category ? "on" : null)" title="@BarTip(c)">
+                                <th scope="row"><button class="link" @onclick="() => Filter(c.Category)">@c.Category</button></th>
+                                <td class="track"><i style="width:@BarWidth(c.Amount)"></i></td>
+                                <td class="num">@Money.Format(c.Amount)</td>
+                                <td class="num muted">@Change(c)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </section>
+
+        <div>
+            <section>
+                <h2>Spending by month</h2>
+                <div class="months">
+                    @foreach (var m in _report.Trend)
+                    {
+                        <button class="@(m.Month == _month ? "on" : null)" @onclick="() => ShowMonth(m.Month)"
+                                title="@MonthName(m.Month): @Money.Exact(m.Spent)" aria-label="@MonthName(m.Month), @Money.Format(m.Spent) spent">
+                            <span class="plot">@Money.Format(m.Spent)<i style="height:@ColumnHeight(m.Spent)"></i></span>
+                            <b>@m.Month.ToString("MMM", CultureInfo.InvariantCulture)</b>
+                        </button>
+                    }
+                </div>
+            </section>
+            @if (_report.Recurring.Count > 0)
+            {
+                <section>
+                    <h2>Repeats every month</h2>
+                    <ul class="plain">
+                        @foreach (var r in _report.Recurring)
+                        {
+                            <li><span>@r.Merchant</span><span class="num">@Money.Format(r.Amount)</span></li>
+                        }
+                    </ul>
+                </section>
+            }
+        </div>
+    </div>
+
+    <section>
+        <div class="section-head">
+            <h2>Transactions</h2>
+            <label><span class="sr">Show category</span>
+                <select value="@_filter" @onchange="e => Filter((string?)e.Value)">
+                    <option value="">All categories</option>
+                    @foreach (var c in Categories.All)
+                    {
+                        <option value="@c">@c</option>
+                    }
+                </select>
+            </label>
+        </div>
+        <p class="muted small" aria-live="polite">@(_changeNote ?? "Change a category and the app remembers it for that merchant.")</p>
+        <table class="list tx">
+            <thead><tr><th>Date</th><th>Description</th><th>Category</th><th class="num">Amount</th></tr></thead>
+            <tbody>
+                @foreach (var t in Shown)
+                {
+                    <tr @key="t.Id">
+                        <td class="date">@t.Date.ToString("d MMM", CultureInfo.InvariantCulture)</td>
+                        <td>@t.Description</td>
+                        <td>
+                            <select aria-label="Category for @t.Description" value="@t.Category" @onchange="e => SetCategory(t, (string)e.Value!)">
+                                @foreach (var c in Categories.All)
+                                {
+                                    <option value="@c">@c</option>
+                                }
+                            </select>
+                        </td>
+                        <td class="num">@(t.Amount > 0 ? "+" : "")@Money.Exact(t.Amount)</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        @if (!Shown.Any())
+        {
+            <p class="muted">Nothing in this category this month.</p>
+        }
+    </section>
+}
+
+@code {
+    private List<Transaction>? _all;
+    private List<DateOnly> _months = [];
+    private DateOnly _month;
+    private MonthReport? _report;
+    private string _filter = "";
+    private string? _changeNote;
+    private CoachReply? _reply;
+    private bool _asking;
+    private int _asksLeft;
+    private CancellationTokenSource _cancel = new();
+
+    private IEnumerable<Transaction> Shown =>
+        _all!.Where(t => SpendingAnalyzer.MonthOf(t.Date) == _month && (_filter == "" || t.Category == _filter));
+
+    protected override async Task OnInitializedAsync()
+    {
+        _asksLeft = await Limiter.LeftTodayAsync(await User.GetIdAsync());
+        _all = await Store.GetTransactionsAsync();
+        _months = _all.Select(t => SpendingAnalyzer.MonthOf(t.Date)).Distinct().OrderDescending().ToList();
+        if (_months.Count > 0) ShowMonth(_months[0]);
+    }
+
+    private void ShowMonth(DateOnly month)
+    {
+        _month = month;
+        _changeNote = null;
+        Rebuild();
+    }
+
+    private void Rebuild()
+    {
+        // An explanation of the old numbers must not stay beside the new ones.
+        _cancel.Cancel();
+        _cancel.Dispose();
+        _cancel = new();
+        _asking = false;
+        _reply = null;
+        _report = SpendingAnalyzer.Build(_all!, _month);
+    }
+
+    private void Filter(string? category) => _filter = category == _filter ? "" : category ?? "";
+
+    private async Task SetCategory(Transaction t, string category)
+    {
+        var changed = await Store.SetCategoryAsync(t.Id, category);
+        _all = await Store.GetTransactionsAsync();
+        Rebuild();
+        _changeNote = changed > 1
+            ? $"Moved {changed} transactions from this merchant to {category}, across all months."
+            : $"Moved to {category}.";
+    }
+
+    private async Task AskCoach()
+    {
+        var token = _cancel.Token;
+        _asking = true;
+        _reply = null;
+        try
+        {
+            var reply = await Coach.ExplainAsync(_report!, token);
+            _asksLeft = await Limiter.LeftTodayAsync(await User.GetIdAsync());
+            if (token.IsCancellationRequested) return;
+            _reply = reply;
+            _asking = false;
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private IEnumerable<string> Facts()
+    {
+        var r = _report!;
+        if (r.Categories.FirstOrDefault() is { Amount: > 0 } top && r.Spent > 0)
+            yield return $"{top.Category} took the most: {Money.Format(top.Amount)}, or {Math.Round(top.Amount / r.Spent * 100)}% of your spending.";
+        if (r.PreviousSpent is not null
+            && r.Categories.Where(c => c.Amount > (c.Previous ?? 0)).MaxBy(c => c.Amount - (c.Previous ?? 0)) is { } rise)
+            yield return $"The biggest rise was {rise.Category}, up {Money.Format(rise.Amount - (rise.Previous ?? 0))} from {ComparedWith()}.";
+        if (r.Biggest.FirstOrDefault(t => r.Recurring.All(p => p.Merchant != t.Description)) is { } big)
+            yield return $"Your largest one-off payment was {Money.Format(-big.Amount)} to {big.Description}.";
+        if (r.Categories.FirstOrDefault(c => c.Category == Categories.Other) is { Amount: > 0 } other)
+            yield return $"{Money.Format(other.Amount)} is still in Other. Pick a category for those below to sharpen the picture.";
+    }
+
+    private string ComparedWith()
+    {
+        var name = _month.AddMonths(-1).ToString("MMMM", CultureInfo.InvariantCulture);
+        return _report!.ThroughDay is { } day ? $"1–{day} {name}" : name;
+    }
+
+    private string Comparison()
+    {
+        if (_report!.PreviousSpent is not { } previous) return "No earlier month to compare with";
+        var difference = _report.Spent - previous;
+        return difference == 0 ? $"Same as {ComparedWith()}" : $"{Money.Format(Math.Abs(difference))} {(difference > 0 ? "more" : "less")} than {ComparedWith()}";
+    }
+
+    private string Change(CategorySpend c)
+    {
+        if (_report!.PreviousSpent is null) return "";
+        var difference = c.Amount - (c.Previous ?? 0);
+        return Math.Round(difference) == 0 ? "same" : (difference > 0 ? "+" : "") + Money.Format(difference);
+    }
+
+    private string BarTip(CategorySpend c) => _report!.PreviousSpent is null
+        ? $"{c.Category}: {Money.Exact(c.Amount)}"
+        : $"{c.Category}: {Money.Exact(c.Amount)}, was {Money.Exact(c.Previous ?? 0)} in {ComparedWith()}";
+
+    private string BarWidth(decimal amount) => Percent(amount, _report!.Categories.Max(c => c.Amount));
+    private string ColumnHeight(decimal amount) => $"calc({Percent(amount, _report!.Trend.Max(m => m.Spent))} * .85)"; // leaves room for the label
+    private static string Percent(decimal value, decimal max) =>
+        (max <= 0 ? 0 : Math.Max(0, value / max * 100)).ToString("0.#", CultureInfo.InvariantCulture) + "%";
+    private static string MonthName(DateOnly m) => m.ToString("MMMM yyyy", CultureInfo.InvariantCulture);
+
+    public void Dispose()
+    {
+        _cancel.Cancel();
+        _cancel.Dispose();
+    }
+}

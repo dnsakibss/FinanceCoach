@@ -1,0 +1,34 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      AllowedHosts: ${DOMAIN:?Set DOMAIN in .env}
+      Accounts__InviteCode: ${INVITE_CODE:?Set INVITE_CODE in .env}
+      Anthropic__ApiKey: ${ANTHROPIC_API_KEY:-}
+      Coach__PerUserPerDay: ${AI_PER_USER_PER_DAY:-5}
+      Coach__TotalPerMonth: ${AI_TOTAL_PER_MONTH:-100}
+      Backups__Keep: ${BACKUPS_TO_KEEP:-14}
+      # Take the visitor's address and https from Caddy. Safe because port 8080 is never published.
+      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+    volumes:
+      - data:/data
+      - ./backups:/backups
+    logging: &logs
+      options: { max-size: 10m, max-file: "3" }
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+    logging: *logs
+
+volumes:
+  data:
+  caddy:
